@@ -727,9 +727,16 @@ function webQuery(q, to){
   };
   // Machine translation only: the shared translation memory holds many wrong entries for Uzbek
   const mt = async (text, from, into) => from === into ? text : clean((await mm(text, code(from) + "|" + code(into), "&onlyprivate=1&mt=1")).responseData?.translatedText);
+  // A word list goes as one request, one word per line; the line breaks survive translation
   const mtList = async (words, from, into) => {
-    if (!words.length || from === into) return words.map(() => "");
-    try{ const parts = (await mt(words.join(", "), from, into)).split(/\s*[,،、，]\s*/); return parts.length === words.length ? parts : words.map(() => ""); }catch{ return words.map(() => ""); }
+    if (!words.length) return [];
+    if (from === into) return [...words];
+    try{
+      const x = await mm(words.join("\n"), code(from) + "|" + code(into), "&onlyprivate=1&mt=1");
+      decoder.innerHTML = str(x.responseData?.translatedText);
+      const parts = decoder.value.split(/\n/).map(w => w.replace(/[.!?;:]+$/, "").trim());
+      return parts.length === words.length ? parts : words.map(() => "");
+    }catch(e){ if (e?.code === "quota") throw e; return words.map(() => ""); }
   };
   const entriesFor = {};
   const dictEntry = word => entriesFor[word.toLowerCase()] ??= /^[a-z][a-z' -]*$/i.test(word)
@@ -771,44 +778,85 @@ function webQuery(q, to){
       Object.assign(d, {main, _head: true});
       up();
 
-      const en = await enP;
-      const okWord = en && /^[a-z][a-z' -]*$/i.test(en);
-      const muse = rel => okWord ? getJson("https://api.datamuse.com/words?max=6&" + rel + "=" + encodeURIComponent(en)).then(x => arr(x).map(w => w.word)).catch(() => []) : Promise.resolve([]);
+      // Normalise the English pivot: "To run." -> "run"
+      const en = str(await enP).toLowerCase().replace(/["“”.!?,;:]+/g, "").replace(/^(to|a|an|the) /, "").trim();
+      const okWord = !!en && /^[a-z][a-z' -]*$/.test(en);
+      const muse = (rel, max) => okWord ? getJson("https://api.datamuse.com/words?md=f&max=" + max + "&" + rel + "=" + encodeURIComponent(en)).then(x => arr(x)).catch(() => []) : Promise.resolve([]);
       // CEFR level comes from the embedded word list; for other languages it is the English equivalent's level
       const lv = okWord ? cefrLevel(en) : "";
-      if (lv){ d.level = lv; if (src !== "en") d.levelNote = "inglizcha “" + en.toLowerCase() + "”"; up(); }
-      const freqP = okWord ? getJson("https://api.datamuse.com/words?max=1&md=f&sp=" + encodeURIComponent(en)).then(x => {
-        const f = parseFloat(String(arr(arr(x)[0]?.tags).find(t => String(t).startsWith("f:")) || "").slice(2));
-        return f > 100 ? 5 : f > 30 ? 4 : f > 8 ? 3 : f > 2 ? 2 : f > 0 ? 1 : 0;
-      }).catch(() => 0) : Promise.resolve(0);
-      const [entries, mSyn, mAnt, fq] = await Promise.all([en ? dictEntry(en) : null, muse("ml"), muse("rel_ant"), freqP]);
-      if (fq) d.frequency = fq;
+      if (lv){ d.level = lv; if (src !== "en") d.levelNote = "inglizcha “" + en + "”"; up(); }
+      const [entries, ml, relSyn, relAnt, self] = await Promise.all([okWord ? dictEntry(en) : null, muse("ml", 40), muse("rel_syn", 30), muse("rel_ant", 20), muse("sp", 1)]);
+      const freqOf = x => parseFloat(String(arr(x?.tags).find(t => String(t).startsWith("f:")) || "f:0").slice(2)) || 0;
+      const fpm = freqOf(self[0]);
+      if (fpm) d.frequency = fpm > 100 ? 5 : fpm > 30 ? 4 : fpm > 8 ? 3 : fpm > 2 ? 2 : 1;
       // Nothing translated and no dictionary entry: not a word the services know
       if (!main.length && !entries && src !== to){ d.found = false; delete d._pending; return {moreFailed: false}; }
 
-      let syn = [...mSyn], ant = [...mAnt];
-      const senses = [];
+      // Candidates from every source, scored: more sources, more common words and CEFR words rank higher
+      const dSyn = [], dAnt = [], senses = [];
       if (entries){
         const ipa = entries.flatMap(e => [e.phonetic, ...arr(e.phonetics).map(p => p.text)]).find(Boolean);
         if (src === "en" && ipa) d.transcription = ipa;
         for (const e of entries) for (const m of arr(e.meanings)){
-          if (mSyn.length < 3) syn.push(...arr(m.synonyms));
-          if (mAnt.length < 2) ant.push(...arr(m.antonyms));
+          dSyn.push(...arr(m.synonyms)); dAnt.push(...arr(m.antonyms));
+          for (const df of arr(m.definitions)){ dSyn.push(...arr(df.synonyms)); dAnt.push(...arr(df.antonyms)); }
           const df = arr(m.definitions)[0];
           if (df && senses.length < 3 && !senses.some(x => x.pos === m.partOfSpeech)) senses.push({pos: m.partOfSpeech, def: clean(df.definition), ex: clean(df.example)});
         }
       }
-      syn = uniq(syn).filter(w => !same(w, en)).slice(0, 6);
-      ant = uniq(ant).slice(0, 6);
-      // Definitions and synonym/antonym translations all go out at once
-      const [defs, st, at] = await Promise.all([
+      const BONUS = {A1: 1, A2: .9, B1: .8, B2: .6, C1: .4, C2: .2};
+      const rank = cands => {
+        const score = new Map();
+        for (const [w0, wt] of cands){
+          const w = str(w0).toLowerCase();
+          if (!/^[a-z][a-z'-]*$/.test(w) || w === en) continue;
+          score.set(w, (score.get(w) || 0) + wt);
+        }
+        for (const [w, v] of score) score.set(w, v + (BONUS[cefrLevel(w)] || 0));
+        return [...score.keys()].sort((x, y) => score.get(y) - score.get(x)).slice(0, 6);
+      };
+      const lg = x => Math.log10(1 + freqOf(x));
+      const synEn = rank([
+        ...uniq(dSyn).map((w, i) => [w, Math.max(.4, 1 - i * .03)]),
+        ...ml.map(x => [x.word, (arr(x.tags).includes("syn") ? 1.8 : 1) + .9 * lg(x)]),
+        ...relSyn.map(x => [x.word, .6 + .5 * lg(x)])
+      ]);
+      // Prefix opposites from the word list: happy/unhappy, possible/impossible
+      const prefixAnt = [];
+      if (okWord) for (const pre of ["un", "in", "im", "ir", "il", "dis", "non"]){
+        if (cefrMap?.has(pre + en)) prefixAnt.push([pre + en, 2]);
+        if (en.startsWith(pre) && cefrMap?.has(en.slice(pre.length))) prefixAnt.push([en.slice(pre.length), 2]);
+      }
+      const antEn = rank([
+        ...uniq(dAnt).map((w, i) => [w, Math.max(.4, 1.5 - i * .04)]),
+        ...relAnt.map((x, i) => [x.word, Math.max(.4, 1.5 - i * .05)]),
+        ...prefixAnt.filter(([w]) => cefrMap?.has(w))
+      ]);
+
+      // Show synonyms in the word's own language when it is not English, each with its meaning in the answer language
+      const inSrc = list => src === "en" ? Promise.resolve(list) : mtList(list, "en", src);
+      const inTo = list => to === "en" ? Promise.resolve(list) : to === src ? Promise.resolve(list.map(() => "")) : mtList(list, "en", to);
+      const [defs, synS, synT, antS, antT] = await Promise.all([
         Promise.all(senses.map(x => mt(x.def, "en", to).catch(() => x.def))),
-        mtList(syn, "en", to), mtList(ant, "en", to)
+        inSrc(synEn), inTo(synEn), inSrc(antEn), inTo(antEn)
       ]);
       if (senses.length) d.meanings = senses.map((x, i) => ({part_of_speech: POS[to]?.[x.pos] || x.pos, translations: [], definition: defs[i], example: src === "en" ? x.ex : "", example_translation: ""}));
-      d.synonyms = syn.map((w, i) => ({word: w, translation: st[i]}));
-      d.antonyms = ant.map((w, i) => ({word: w, translation: at[i]}));
-      if (src !== "en" && (syn.length || ant.length)) d.relNote = "ingliz tilida";
+      let fellBack = false;
+      const build = (enList, srcList, toList, skip) => {
+        const seen = new Set([q.toLowerCase(), ...skip.map(w => str(w).toLowerCase())]), out = [];
+        enList.forEach((w, i) => {
+          let word = str(srcList[i]);
+          if (!word){ word = w; if (src !== "en") fellBack = true; }
+          const key = word.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          out.push({word, translation: str(toList[i]) && !same(toList[i], word) ? str(toList[i]) : ""});
+        });
+        return out;
+      };
+      d.synonyms = build(synEn, synS, synT, main);
+      d.antonyms = build(antEn, antS, antT, []);
+      if (fellBack) d.relNote = "ingliz tilida";
       d._syn = d._ant = true;
 
       if (!d.meanings.length) d.meanings = [{part_of_speech: "", translations: main, definition: "", example: "", example_translation: ""}];
