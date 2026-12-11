@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "site": "dictionaryuz",
+    "public": "public",
+    "predeploy": ["node build.mjs"],
+    "ignore": ["**/.*"],
+    "headers": [
+      {
+        "source": "/index.html",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      }
+    ]
+  }
+}

@@ -13,14 +13,31 @@ Istalgan tildagi so'zni tanlangan tilga tarjima qiladigan AI lug'at. U Claude ar
 - Talaffuzni tinglash, so'zni saqlash, nusxalash, tillarni almashtirish.
 - Tarix va saqlangan so'zlar brauzerda saqlanadi.
 
+**Sayt:** https://dictionaryuz.web.app
+
 ## Qanday ishlaydi
 
-Bu bitta `index.html` fayldan iborat sahifa. Tarjimalar Claude orqali olinadi
-(`window.claude.use("sample")`), talaffuz esa `tts` imkoniyati orqali ishlaydi.
-Shuning uchun tarjima faqat sahifa claude.ai'da artifakt sifatida ochilganda ishlaydi.
+Bu bitta `index.html` fayldan iborat sahifa. U qayerda ochilishiga qarab ikki xil ishlaydi.
 
-Faylni oddiy brauzerda yoki GitHub Pages'da ochsangiz, dizayn va namuna so'z ko'rinadi,
-lekin yangi so'zlar tarjima qilinmaydi.
+- **Claude ichida** (artifakt sifatida): tarjima, izoh, CEFR darajasi, iboralar va sinonimlar
+  Claude orqali olinadi (`window.claude.use("sample")`), talaffuzni Claude ovozi o'qiydi.
+- **Oddiy saytda** (dictionaryuz.web.app): bepul ochiq xizmatlar ishlatiladi:
+  - [MyMemory](https://mymemory.translated.net): tarjima qiladi va tilni aniqlaydi;
+  - [Free Dictionary API](https://dictionaryapi.dev): inglizcha izoh, misol va transkripsiyani beradi;
+  - [Datamuse](https://www.datamuse.com/api/): sinonim va antonimlarni beradi.
+
+  Talaffuzni brauzerning o'z ovozi o'qiydi. Inglizcha bo'lmagan so'zlar ingliz tili orqali
+  ishlanadi, shuning uchun ularning sinonimlari inglizcha chiqadi. MyMemory bitta qurilma uchun
+  kunlik bepul limitga ega.
+
+## Joylashtirish
+
+Sayt Firebase Hosting'da joylashgan. `build.mjs` skripti `index.html`'ni to'liq HTML hujjatga
+o'raydi va `public/` papkaga yozadi. Bu qadam joylashtirishdan oldin avtomatik bajariladi.
+
+```bash
+firebase deploy --only hosting --project dictionary-web-app-uz
+```
 
 ## Texnologiyalar
 

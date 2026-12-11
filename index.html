@@ -193,6 +193,7 @@ button{cursor:pointer}
 .hlist button small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hlist button:hover{border-color:var(--cyan);box-shadow:0 0 20px -8px var(--cyan)}
 
+.credits{margin:8px 0 0;text-align:center;font-size:12.5px;color:var(--faint)}
 .toast{position:fixed;left:50%;bottom:calc(22px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#12141F;border:1px solid var(--line2);color:var(--ink);padding:10px 18px;border-radius:999px;font-size:14px;font-weight:700;box-shadow:0 0 30px -8px var(--cyan);z-index:5}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
 </style>
@@ -261,6 +262,7 @@ button{cursor:pointer}
     </div>
     <div class="hlist" id="hlist" role="tabpanel"></div>
   </section>
+  <p class="credits" id="credits" hidden>Tarjima: MyMemory · Izohlar: Free Dictionary API · Sinonimlar: Datamuse</p>
 </main>
 <div class="toast" id="toast" hidden></div>
 
@@ -403,11 +405,15 @@ function render(d, {isSample=false} = {}){
     const acts = el("div", "acts");
     const lb = el("button", "act primary"); lb.type = "button"; lb.hidden = true; lb.append(svg(ICON.sound), "Tinglash");
     ttsPromise.then(t => {
-      if (!t) return;
+      // Claude voice inside Claude, the browser's own speech elsewhere
+      const speak = t ? (w, o) => t.speak(w, o)
+        : !window.claude && window.speechSynthesis ? (w, o) => { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(w); if (o.language) u.lang = o.language; speechSynthesis.speak(u); return Promise.resolve(); }
+        : null;
+      if (!speak) return;
       lb.hidden = false;
       lb.onclick = () => {
         const opts = /^[a-z]{2}$/.test(str(d.source_code)) ? {language: str(d.source_code)} : {};
-        t.speak(str(d.headword), opts).catch(e => { if (e?.code === "not_granted") lb.hidden = true; });
+        speak(str(d.headword), opts).catch(e => { if (e?.code === "not_granted") lb.hidden = true; });
       };
     });
     acts.append(lb);
@@ -489,8 +495,9 @@ function render(d, {isSample=false} = {}){
   }
 
   // Synonyms / antonyms
-  tiles.push(hintTile("t-syn", "≈", "Sinonimlar", arr(d.synonyms), "Sinonim topilmadi", pending && !d._syn));
-  tiles.push(hintTile("t-ant", "≠", "Antonimlar", arr(d.antonyms), "Antonim topilmadi", pending && !d._ant));
+  const note = d.relNote ? " · " + d.relNote : "";
+  tiles.push(hintTile("t-syn", "≈", "Sinonimlar" + note, arr(d.synonyms), "Sinonim topilmadi", pending && !d._syn));
+  tiles.push(hintTile("t-ant", "≠", "Antonimlar" + note, arr(d.antonyms), "Antonim topilmadi", pending && !d._ant));
 
   $("bento").replaceChildren(...tiles);
 }
@@ -619,14 +626,115 @@ function startQuery(sample, q, to){
   return j;
 }
 
+/* Web mode: outside Claude the page uses free public services instead.
+   MyMemory translates and detects the language; Free Dictionary API and Datamuse supply
+   English definitions, phonetics, synonyms and antonyms (non-English words go through English). */
+const POS = {
+  uz: {noun:"ot", verb:"fe'l", adjective:"sifat", adverb:"ravish", pronoun:"olmosh", preposition:"predlog", conjunction:"bog'lovchi", interjection:"undov"},
+  ru: {noun:"существительное", verb:"глагол", adjective:"прилагательное", adverb:"наречие", pronoun:"местоимение", preposition:"предлог", conjunction:"союз", interjection:"междометие"}
+};
+const UZ_LANG = {en:"Ingliz tili", ru:"Rus tili", uz:"O'zbek tili", tr:"Turk tili", de:"Nemis tili", fr:"Fransuz tili", es:"Ispan tili", it:"Italyan tili", ar:"Arab tili", zh:"Xitoy tili", ja:"Yapon tili", ko:"Koreys tili", kk:"Qozoq tili", tg:"Tojik tili", uk:"Ukrain tili", pt:"Portugal tili", fa:"Fors tili", hi:"Hind tili", pl:"Polyak tili", nl:"Niderland tili", ky:"Qirg'iz tili", tk:"Turkman tili", az:"Ozarbayjon tili", da:"Daniya tili", sv:"Shved tili", no:"Norveg tili", fi:"Fin tili", cs:"Chex tili", el:"Yunon tili", he:"Ivrit tili", id:"Indonez tili", vi:"Vyetnam tili", th:"Tay tili", ro:"Rumin tili", hu:"Venger tili", bg:"Bolgar tili", sr:"Serb tili", hr:"Xorvat tili", be:"Belarus tili"};
+function langLabel(code, to){
+  if (to === "uz" && UZ_LANG[code]) return UZ_LANG[code];
+  try{ const n = new Intl.DisplayNames([to], {type: "language"}).of(code); if (n && n !== code) return n[0].toLocaleUpperCase(to) + n.slice(1); }catch{}
+  return code.toUpperCase();
+}
+function webQuery(q, to){
+  const ctl = new AbortController(), signal = ctl.signal;
+  const d = {found: true, target: to, headword: q, main: [], meanings: [], synonyms: [], antonyms: [], forms: [], phrases: [], _pending: true, _info: true};
+  const j = {key: keyOf(q, to), q, to, d, ctl, onUpdate: null};
+  const up = () => j.onUpdate?.();
+  const tl = to === "zh" ? "zh-CN" : to;
+  const decoder = document.createElement("textarea");
+  const clean = s => { decoder.innerHTML = str(s); return decoder.value.replace(/\s+/g, " ").trim(); };
+  const getJson = url => fetch(url, {signal}).then(r => { if (r.status === 404) return null; if (!r.ok) throw {code: "upstream_error"}; return r.json(); });
+  const mm = async (text, pair) => {
+    const x = await getJson("https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + pair);
+    if (!x || x.quotaFinished) throw {code: "quota"};
+    if (+x.responseStatus !== 200) throw {code: +x.responseStatus === 429 ? "quota" : "upstream_error"};
+    return x;
+  };
+  // Fixed language pairs can return stray translation-memory entries; autodetect always goes through machine translation
+  const tr = async (text, from) => from === to ? text : clean((await mm(text, "autodetect|" + tl)).responseData?.translatedText);
+  const trList = async (words, from) => {
+    if (!words.length || from === to) return words.map(() => "");
+    try{ const parts = (await tr(words.join(", "), from)).split(/\s*[,،、，]\s*/); return parts.length === words.length ? parts : words.map(() => ""); }catch{ return words.map(() => ""); }
+  };
+  const dictEntry = async word => {
+    const x = await getJson("https://api.dictionaryapi.dev/api/v2/entries/en/" + encodeURIComponent(word.toLowerCase()));
+    return Array.isArray(x) ? x : null;
+  };
+  const uniq = list => [...new Map(list.filter(Boolean).map(w => [w.toLowerCase(), w])).values()];
+
+  j.done = (async () => {
+    try{
+      const r = await mm(q, "autodetect|" + tl);
+      let src = (str(r.responseData?.detectedLanguage).slice(0, 2).toLowerCase()) || "en";
+      // Cyrillic words shared by both languages come back as Ukrainian; without Ukrainian-only letters, read them as Russian
+      if (src === "uk" && !/[іїєґ]/i.test(q)) src = "ru";
+      const main = uniq([r.responseData?.translatedText, ...arr(r.matches).map(m => m.translation)].map(clean)).slice(0, 3);
+      Object.assign(d, {main, source_code: src, source_language: langLabel(src, to), _head: true});
+      up();
+
+      // Work out the English word to look up
+      let en = src === "en" ? q : "";
+      if (!en){ try{ en = to === "en" ? main[0] : clean((await mm(q, "autodetect|en")).responseData?.translatedText); }catch{} }
+      const entries = en && /^[a-z][a-z' -]*$/i.test(en) ? await dictEntry(en).catch(() => null) : null;
+
+      // Datamuse ranks synonyms by relevance, so its list goes first; dictionary entries fill gaps
+      const okWord = en && /^[a-z][a-z' -]*$/i.test(en);
+      const muse = rel => okWord ? getJson("https://api.datamuse.com/words?max=6&" + rel + "=" + encodeURIComponent(en)).then(x => arr(x).map(w => w.word)).catch(() => []) : Promise.resolve([]);
+      const [mSyn, mAnt] = await Promise.all([muse("ml"), muse("rel_ant")]);
+      let syn = [...mSyn], ant = [...mAnt];
+      if (entries){
+        const ipa = entries.flatMap(e => [e.phonetic, ...arr(e.phonetics).map(p => p.text)]).find(Boolean);
+        if (src === "en" && ipa) d.transcription = ipa;
+        const senses = [];
+        for (const e of entries) for (const m of arr(e.meanings)){
+          if (mSyn.length < 3) syn.push(...arr(m.synonyms));
+          if (mAnt.length < 2) ant.push(...arr(m.antonyms));
+          const df = arr(m.definitions)[0];
+          if (df && senses.length < 3 && !senses.some(s => s.pos === m.partOfSpeech)) senses.push({pos: m.partOfSpeech, def: clean(df.definition), ex: clean(df.example)});
+        }
+        const defs = await Promise.all(senses.map(s => tr(s.def, "en").catch(() => s.def)));
+        d.meanings = senses.map((s, i) => ({part_of_speech: POS[to]?.[s.pos] || s.pos, translations: [], definition: defs[i], example: src === "en" ? s.ex : "", example_translation: ""}));
+        up();
+      }
+      syn = uniq(syn).filter(w => w.toLowerCase() !== en.toLowerCase()).slice(0, 6);
+      ant = uniq(ant).slice(0, 6);
+      const [st, at] = await Promise.all([trList(syn, "en"), trList(ant, "en")]);
+      d.synonyms = syn.map((w, i) => ({word: w, translation: st[i]}));
+      d.antonyms = ant.map((w, i) => ({word: w, translation: at[i]}));
+      if (src !== "en" && (syn.length || ant.length)) d.relNote = "ingliz tilida";
+      d._syn = d._ant = true;
+
+      if (!d.meanings.length) d.meanings = [{part_of_speech: "", translations: main, definition: "", example: "", example_translation: ""}];
+      delete d._pending;
+      cacheSet(j.key, d);
+      return {moreFailed: false};
+    }catch(e){
+      if (e?.name === "AbortError" || signal.aborted) throw {code: "cancelled"};
+      throw e;
+    }
+  })();
+  return j;
+}
+
+async function engine(){
+  const sample = await samplePromise;
+  if (sample && !sampleOff) return (q, to) => startQuery(sample, q, to);
+  return window.claude ? null : webQuery;
+}
+
 /* Warm the cache for a word the pointer rests on, so a click opens it instantly */
 function prefetch(word){
   const q = str(word).slice(0, 80), key = keyOf(q, target);
   if (!q || job || cacheGet(key) || (pre && pre.key === key)) return;
-  samplePromise.then(sample => {
-    if (!sample || sampleOff || job) return;
+  engine().then(run => {
+    // The free web services have a small daily quota, so only prefetch through Claude
+    if (!run || run === webQuery || job) return;
     pre?.ctl.abort();
-    const me = pre = startQuery(sample, q, target);
+    const me = pre = run(q, target);
     me.done.catch(() => {}).finally(() => { if (pre === me && !me.adopted) pre = null; });
   });
 }
@@ -654,13 +762,13 @@ async function lookup(raw){
   const cached = cacheGet(key);
   if (cached){ status(""); render(cached); remember(q, to, cached); return; }
 
-  const sample = await samplePromise;
-  if (!sample || sampleOff){ status("Tarjima Claude orqali ishlaydi: bu sahifani claude.ai yoki Claude ilovasida oching va ruxsat bering."); return; }
+  const run = await engine();
+  if (!run){ status("Tarjima Claude orqali ishlaydi: bu sahifani claude.ai yoki Claude ilovasida oching va ruxsat bering."); return; }
   if (lastKey !== key) return;
 
   let j;
   if (pre && pre.key === key){ j = pre; j.adopted = true; pre = null; }
-  else j = startQuery(sample, q, to);
+  else j = run(q, to);
   job = j;
   busy(true); status("");
   let frame = 0;
@@ -700,7 +808,8 @@ async function lookup(raw){
       rate_limited: "So'rovlar juda ko'p. Bir oz kutib, qayta urinib ko'ring.",
       session_expired: "Sessiya tugagan. Qayta kiring.",
       invalid_json: "Javobni o'qib bo'lmadi. Enter tugmasini bosib qayta urinib ko'ring.",
-      refused: "Bu so'rovga javob berilmadi. Boshqa so'z kiriting."
+      refused: "Bu so'rovga javob berilmadi. Boshqa so'z kiriting.",
+      quota: "Bugungi bepul tarjima limiti tugadi. Ertaga qayta urinib ko'ring."
     }[e?.code] || "Ulanishda xato yuz berdi. Enter tugmasini bosib qayta urinib ko'ring.";
     if (["not_granted","sampling_disabled","not_declared","capability_disabled","capability_removed"].includes(e?.code)) sampleOff = true;
     lastKey = "";
@@ -735,6 +844,7 @@ document.addEventListener("keydown", e => {
 
 render(SAMPLE, {isSample: true});
 status("Namuna ko'rsatilgan. Yuqoriga so'z yozing.");
+$("credits").hidden = !!window.claude;
 renderHistory();
 syncInputUi();
 </script>
