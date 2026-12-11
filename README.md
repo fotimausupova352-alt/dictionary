@@ -24,11 +24,22 @@ Bu bitta `index.html` fayldan iborat sahifa. U qayerda ochilishiga qarab ikki xi
 - **Oddiy saytda** (dictionaryuz.web.app): bepul ochiq xizmatlar ishlatiladi:
   - [MyMemory](https://mymemory.translated.net): tarjima qiladi va tilni aniqlaydi;
   - [Free Dictionary API](https://dictionaryapi.dev): inglizcha izoh, misol va transkripsiyani beradi;
-  - [Datamuse](https://www.datamuse.com/api/): sinonim va antonimlarni beradi.
+  - [Datamuse](https://www.datamuse.com/api/): sinonim, antonim va qo'llanilish chastotasini beradi;
+  - CEFR darajasi (A1–C2) sahifaga joylangan ro'yxatdan olinadi. Inglizcha bo'lmagan so'z uchun
+    uning inglizcha tarjimasining darajasi ko'rsatiladi.
 
   Talaffuzni brauzerning o'z ovozi o'qiydi. Inglizcha bo'lmagan so'zlar ingliz tili orqali
   ishlanadi, shuning uchun ularning sinonimlari inglizcha chiqadi. MyMemory bitta qurilma uchun
   kunlik bepul limitga ega.
+
+## Manbalar
+
+- The CEFR-J Wordlist Version 1.5. Compiled by Yukio Tono, Tokyo University of Foreign Studies.
+  [openlanguageprofiles/olp-en-cefrj](https://github.com/openlanguageprofiles/olp-en-cefrj) orqali olingan.
+- Octanove Vocabulary Profile C1/C2 1.0, Octanove Labs,
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+Ro'yxat `tools/cefr.py` skripti bilan qayta yaratiladi.
 
 ## Joylashtirish
 
